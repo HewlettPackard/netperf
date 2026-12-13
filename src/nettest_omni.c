@@ -2999,7 +2999,7 @@ int send_pktinfo(SOCKET data_socket, char *buffer, int len, struct sockaddr *des
 
 
 int
-send_data(SOCKET data_socket, struct ring_elt *send_ring, uint32_t bytes_to_send, struct sockaddr *destination, int destlen, int protocol) {
+send_data(SOCKET data_socket, struct ring_elt *send_ring, uint32_t bytes_to_send, struct sockaddr *destination, int destlen, int protocol, int maybe_connected) {
 
   int len;
 
@@ -3092,6 +3092,9 @@ send_data(SOCKET data_socket, struct ring_elt *send_ring, uint32_t bytes_to_send
     if ((errno == ENOBUFS) || (errno == ENOMEM))
       return -2;
     else {
+      if (maybe_connected)
+        return -1;
+
       fprintf(where,"%s: data send error: %s (errno %d)\n",
 	      __FUNCTION__, strerror(errno), errno);
       return -3;
@@ -3887,6 +3890,7 @@ send_omni_inner(char remote_host[], unsigned int legacy_caller, char header_str[
   int connected = 0;
   int timed_out = 0;
   int pad_time = 0;
+  int maybe_connected = 0;
 
   struct ring_elt *send_ring;
   struct ring_elt *recv_ring;
@@ -4371,7 +4375,20 @@ send_omni_inner(char remote_host[], unsigned int legacy_caller, char header_str[
 	else if (ret == -1) {
 	  times_up = 1;
 	  timed_out = 1;
-	  break;
+	  if (connection_test) {
+            /* If connect() was interrupted, we don't know if the socket is
+             * already connected, but, if it is, the server might have accepted
+             * the connection and might be trying to read.  If we shut it down
+             * before sending anything, in a CRR test, the server will see a
+             * connection reset while reading, and report failure.  To avoid
+             * this, consider the test timed out, but try anyway to send what we
+             * needed to send.  If that succeeds, we'll finish the test after
+             * that.  If that fails, the socket wasn't connected, and the test
+             * is already done. */
+	    maybe_connected = 1;
+	  } else {
+	    break;
+	  }
 	}
 	else if ((ret == -2) && connection_test) {
 	  /* transient error  on a connection test means go around and
@@ -4436,7 +4453,8 @@ send_omni_inner(char remote_host[], unsigned int legacy_caller, char header_str[
 			     bytes_to_send,
 			     (connected) ? NULL : remote_res->ai_addr,
 			     remote_res->ai_addrlen,
-			     protocol)) != bytes_to_send) {
+			     protocol,
+			     maybe_connected)) != bytes_to_send) {
 	  /* in theory, we should never hit the end of the test in the
 	     first burst.  however, in practice I have indeed seen
 	     some ENOBUFS happen in some aggregate tests.  so we need
@@ -4477,7 +4495,8 @@ send_omni_inner(char remote_host[], unsigned int legacy_caller, char header_str[
 			(connected) ? NULL : remote_res->ai_addr,
 			/* if the destination above is NULL, this is ignored */
 			remote_res->ai_addrlen,
-			protocol);
+			protocol,
+			maybe_connected);
 	/* the order of these if's will seem a triffle strange, but they
 	   are my best guess as to order of probabilty and/or importance
 	   to the overhead raj 2008-01-09*/
@@ -5732,7 +5751,8 @@ recv_omni()
 		      bytes_to_send,
 		      (connected) ? NULL : (struct sockaddr *)&peeraddr_in,
 		      addrlen,
-		      omni_request->protocol);
+		      omni_request->protocol,
+		      0);
 
       /* the order of these if's will seem a triffle strange, but they
 	 are my best guess as to order of probabilty and/or importance
